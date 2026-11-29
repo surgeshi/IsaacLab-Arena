@@ -782,6 +782,27 @@ class Sponge(LibraryObject):
 
 
 @register_asset
+class FryingPan(LibraryObject, Placeable):
+    """Silver frying pan with a handle extending from the bowl toward negative local Y."""
+
+    registry_name = "frying_pan"
+    tags = ["object", "graspable"]
+    usd_source = LightwheelObjectUsdSource(registry_type="objects", file_name="Pan002", file_type="USD")
+
+    def __init__(self, *args, mass_kg: float | None = None, **kwargs):
+        """Create a pan with an optional override for its authored mass.
+
+        Args:
+            mass_kg: Positive mass in kilograms; None preserves the USD mass.
+        """
+        if mass_kg is not None:
+            assert mass_kg > 0.0, "Pan mass must be positive."
+            self.spawn_cfg_addon = copy.deepcopy(self.spawn_cfg_addon)
+            self.spawn_cfg_addon["mass_props"] = sim_utils.MassPropertiesCfg(mass=mass_kg)
+        super().__init__(*args, **kwargs)
+
+
+@register_asset
 class Jug(LibraryObject):
     """
     Jug
