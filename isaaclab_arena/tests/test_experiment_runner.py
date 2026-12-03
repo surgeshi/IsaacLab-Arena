@@ -530,6 +530,36 @@ def test_experiment_runner_turns_on_every_runs_cameras_for_camera_video(monkeypa
     assert "turns on the cameras of Runs ['cameras_unset', 'cameras_off']" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("video_flag", ["--record_camera_video", "--record_viewport_video"])
+def test_experiment_runner_lists_variations_without_cameras_when_a_video_flag_is_set(monkeypatch, tmp_path, video_flag):
+    """--list_variations records no video, so a video flag turns on no Run's cameras and starts no camera rendering."""
+    from isaaclab_arena.evaluation import experiment_runner
+
+    started_args_cli = []
+
+    def record_args_and_fail_when_simulation_starts(args_cli):
+        started_args_cli.append(args_cli)
+        raise SimulationStartedError
+
+    monkeypatch.setattr(experiment_runner, "SimulationAppContext", record_args_and_fail_when_simulation_starts)
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "experiment_runner.py",
+            video_flag,
+            "--list_variations",
+            "--output_base_dir",
+            str(tmp_path),
+            "runs.without_cameras.environment.type=cube_goal_pose",
+            "runs.without_cameras.policy.type=zero_action",
+        ],
+    )
+
+    with pytest.raises(SimulationStartedError):
+        experiment_runner.main()
+    assert started_args_cli[0].enable_cameras is False
+
+
 @pytest.mark.with_subprocess
 def test_experiment_runner_replays_recorded_variation_samples(tmp_path):
     """Record and replay variation samples through the typed Experiment Runner CLI."""

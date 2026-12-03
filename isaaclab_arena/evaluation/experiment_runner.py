@@ -144,13 +144,12 @@ def main():
     # values fail before startup. The typed configs are built from the same values once the app runs. Viewport
     # recording needs the renderer that camera support loads.
     untyped_experiment = read_untyped_experiment(args_cli.experiment_config, experiment_overrides)
-    if args_cli.record_camera_video:
+    # --list_variations exits before any rollout, so no video is recorded and no camera rendering is needed for one.
+    records_camera_video = args_cli.record_camera_video and not args_cli.list_variations
+    records_video = (args_cli.record_camera_video or args_cli.record_viewport_video) and not args_cli.list_variations
+    if records_camera_video:
         _enable_cameras_for_camera_video(untyped_experiment)
-    if (
-        args_cli.record_camera_video
-        or args_cli.record_viewport_video
-        or _experiment_requires_cameras(untyped_experiment)
-    ):
+    if records_video or _experiment_requires_cameras(untyped_experiment):
         args_cli.enable_cameras = True
 
     # Print the variations catalogue for each run's environment and exit.
