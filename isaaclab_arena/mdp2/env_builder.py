@@ -43,7 +43,8 @@ class ArenaMDP2EnvBuilder(ArenaEnvBuilder):
     recorded samples. Each enabled run-time variation becomes a reset event after placement, from the variation's
     ``get_mdp2_variation()``. Placement and run-time variations record what each episode drew, or the row of the
     recorded episode it replayed, in its episode record, which :attr:`episode_results` turns into Arena's episode
-    results.
+    results. A task whose MDP2 config mirrors its completion criteria, see ``isaaclab_arena.mdp2.progress``, also records
+    their progress, and the occurrences of its tracked events.
     """
 
     episode_results: MDP2EpisodeResults | None = None
@@ -71,6 +72,7 @@ class ArenaMDP2EnvBuilder(ArenaEnvBuilder):
         from isaaclab_arena.environments.isaaclab_arena_manager_based_env_cfg import ArenaPhysicsCfg
         from isaaclab_arena.mdp2.episode_results import MDP2EpisodeResults
         from isaaclab_arena.mdp2.placement import LAYOUT_EVENT_NAME, LAYOUT_ROW, make_layout_task_cfg, solved_layouts
+        from isaaclab_arena.mdp2.progress import MDP2Progress, progress_criteria, streak_quantities, task_path
         from isaaclab_arena.mdp2.variations import variation_seed
 
         assert self.resolved_physics_backend is PhysicsBackend.NEWTON, "MDP2 environments run on Newton"
@@ -104,7 +106,18 @@ class ArenaMDP2EnvBuilder(ArenaEnvBuilder):
         _assert_cameras_can_be_captured(scene_cfg, self.cfg.camera_renderer)
         _scale_lights_to_newton_radiance(scene_cfg)
 
-        parts = [part for part in (embodiment.get_mdp2_task_cfg(), task.get_mdp2_task_cfg()) if part is not None]
+        task_part = task.get_mdp2_task_cfg()
+        parts = [part for part in (embodiment.get_mdp2_task_cfg(), task_part) if part is not None]
+        # A task whose MDP2 config mirrors its completion criteria records their progress, as manager-based ones do.
+        criteria = progress_criteria(task.get_termination_cfg().success or []) if task_part is not None else ()
+        milestones = []
+        for criterion in criteria:
+            for predicates in criterion.sequences.values():
+                milestones += [predicate.path for predicate in predicates]
+        mirrors_criteria = bool(milestones) and all(task_path(task_part, path) is not None for path in milestones)
+        if mirrors_criteria:
+            parts.append(mdp2.TaskCfg(quantities=streak_quantities(task_part, criteria)))
+        tracked_events = task.get_mdp2_tracked_events() if task_part is not None else {}
         layouts = None
         # Record columns that hold the row of the replayed source record that each episode took.
         replay_rows = []
@@ -160,6 +173,8 @@ class ArenaMDP2EnvBuilder(ArenaEnvBuilder):
             seed=self.cfg.seed,
             # Render again after resets, so that the first images of an episode show its new layout.
             reset_step=[ResetStep.EVENTS, ResetStep.COMMIT, ResetStep.RENDER, ResetStep.OBSERVE],
+            # The episode results list when each tracked event occurred.
+            record_episode_events=bool(tracked_events),
         )
         if arena_env.env_cfg_callback is not None:
             env_cfg = arena_env.env_cfg_callback(env_cfg)
@@ -169,6 +184,15 @@ class ArenaMDP2EnvBuilder(ArenaEnvBuilder):
             build_time_samples=build_time_samples,
             layouts=layouts,
             language_instruction=self.cfg.language_instruction or task.get_task_description(),
+            progress=(
+                MDP2Progress(
+                    criteria=criteria,
+                    control_step_dt=env_cfg.sim.dt * env_cfg.decimation,
+                    tracked_event_names=tuple(tracked_events),
+                )
+                if mirrors_criteria
+                else None
+            ),
             task_terms=tuple(task.get_episode_recorder_terms()),
             replay_rows=tuple(replay_rows),
         )
