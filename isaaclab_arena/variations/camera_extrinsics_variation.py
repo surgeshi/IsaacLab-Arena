@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import torch
 from dataclasses import field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import warp as wp
 from isaaclab.managers import EventTermCfg, ManagerTermBase, SceneEntityCfg
@@ -32,7 +32,8 @@ from isaaclab_arena.variations.variation_base import RunTimeVariationBase, Varia
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedEnv
-    from isaaclab_experimental import mdp2
+
+    from isaaclab_arena.mdp2.variations import MDP2Variation
 
 
 @configclass
@@ -99,7 +100,7 @@ class CameraExtrinsicsVariation(RunTimeVariationBase):
         )
         return event_name, event_cfg
 
-    def get_mdp2_task_cfg(self, seed: int) -> mdp2.TaskCfg:
+    def get_mdp2_variation(self, seed: int, replay_samples: list[Any] | None = None) -> MDP2Variation:
         from isaaclab_arena.mdp2.variations import camera_extrinsics_task
 
         sampler_cfg = self.cfg.sampler_cfg
@@ -107,12 +108,20 @@ class CameraExtrinsicsVariation(RunTimeVariationBase):
             f"CameraExtrinsicsVariation on '{self.camera_name}' runs in MDP2 environments with a three-dimensional"
             f" UniformSamplerCfg only; got {sampler_cfg}."
         )
+        replay_values = None
+        if replay_samples is not None:
+            # As the uniform sampler records them: three-element lists.
+            assert all(
+                isinstance(sample, list) and len(sample) == 3 for sample in replay_samples
+            ), "Recorded camera extrinsics samples must be lists of three offsets"
+            replay_values = [[float(value) for value in sample] for sample in replay_samples]
         return camera_extrinsics_task(
             event=f"{self.camera_name}_extrinsics_variation",
             camera_name=self.camera_name,
             low=sampler_cfg.low,
             high=sampler_cfg.high,
             seed=seed,
+            replay_values=replay_values,
         )
 
 

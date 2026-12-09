@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import torch
 from dataclasses import field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import warp as wp
 from isaaclab.managers import EventTermCfg, ManagerTermBase, SceneEntityCfg
@@ -25,7 +25,8 @@ from isaaclab_arena.variations.variation_base import RunTimeVariationBase, Varia
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedEnv
-    from isaaclab_experimental import mdp2
+
+    from isaaclab_arena.mdp2.variations import MDP2Variation
 
 # Smallest physically meaningful mass [kg]. Sampled masses below this would inject invalid
 # (near-zero / NaN-prone) values into the physics engine, so they are rejected rather than clamped.
@@ -85,7 +86,7 @@ class ObjectMassVariation(RunTimeVariationBase):
         )
         return event_name, event_cfg
 
-    def get_mdp2_task_cfg(self, seed: int) -> mdp2.TaskCfg:
+    def get_mdp2_variation(self, seed: int, replay_samples: list[Any] | None = None) -> MDP2Variation:
         from isaaclab_arena.mdp2.variations import object_mass_task
 
         sampler_cfg = self.cfg.sampler_cfg
@@ -97,6 +98,14 @@ class ObjectMassVariation(RunTimeVariationBase):
             f"ObjectMassVariation on '{self.asset_name}' would draw masses below the minimum physical mass"
             f" ({_MIN_PHYSICAL_MASS_KG} kg); constrain sampler_cfg.low."
         )
+        replay_values = None
+        if replay_samples is not None:
+            # As the uniform sampler records them: one-element lists.
+            assert all(
+                isinstance(sample, list) and len(sample) == 1 and sample[0] >= _MIN_PHYSICAL_MASS_KG
+                for sample in replay_samples
+            ), f"Recorded mass samples must be one-element lists of at least {_MIN_PHYSICAL_MASS_KG} kg"
+            replay_values = [sample[0] for sample in replay_samples]
         return object_mass_task(
             event=f"{self.asset_name}_mass_variation",
             asset_name=self.asset_name,
@@ -104,6 +113,7 @@ class ObjectMassVariation(RunTimeVariationBase):
             high=sampler_cfg.high[0],
             recompute_inertia=self.cfg.recompute_inertia,
             seed=seed,
+            replay_values=replay_values,
         )
 
 

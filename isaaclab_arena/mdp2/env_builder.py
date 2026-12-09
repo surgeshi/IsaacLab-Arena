@@ -7,16 +7,22 @@
 
 from __future__ import annotations
 
+import torch
 from dataclasses import fields
 from typing import TYPE_CHECKING, Any
 
 from isaaclab_arena.environments.arena_env_builder import ArenaEnvBuilder
+from isaaclab_arena.relations.runtime.placement_sampler import RecordedPlacementSampler, supports_recorded_placement
 from isaaclab_arena.utils.camera_renderer import CameraRenderer
 from isaaclab_arena.utils.physics_backend import PhysicsBackend
+from isaaclab_arena.variations.recorded_variation_replay import configure_recorded_variation_replay
 from isaaclab_arena.variations.variation_base import RunTimeVariationBase, get_enabled_variations_by_key
+from isaaclab_arena.variations.variation_recorder import VariationRecorder
 
 if TYPE_CHECKING:
     from isaaclab_experimental.envs import MDP2RLEnvCfg
+
+    from isaaclab_arena.mdp2.episode_results import MDP2EpisodeResults
 
 RTX_INTENSITY_PER_NEWTON_RADIANCE = 1000.0
 """Ratio of Arena's light intensities, set for Isaac RTX, to the radiance that Newton Warp cameras take.
@@ -30,15 +36,21 @@ class ArenaMDP2EnvBuilder(ArenaEnvBuilder):
 
     The scene comes from the scene, embodiment, and task as for a manager-based config. Their MDP comes from their
     partial MDP2 task configs, ``get_mdp2_task_cfg()``, which ``mdp2.compose`` merges entry by entry. Relation
-    placement becomes a reset event that draws solved layouts from a pool on the GPU.
+    placement becomes a reset event that writes solved layouts from a table on the GPU.
 
-    Variations apply as for a manager-based config: the builder's Hydra overrides enable and tune them, and build-time
-    variations change the assets before the scene config is built. Each enabled run-time variation becomes a reset event
-    after placement, from the variation's ``get_mdp2_task_cfg()``, whose value every episode record holds.
+    Variations apply as for a manager-based config: the builder's Hydra overrides enable and tune them, build-time
+    variations change the assets before the scene config is built, and ``cfg.recorded_variation_samples_path`` replays
+    recorded samples. Each enabled run-time variation becomes a reset event after placement, from the variation's
+    ``get_mdp2_variation()``. Placement and run-time variations record what each episode drew, or the row of the
+    recorded episode it replayed, in its episode record, which :attr:`episode_results` turns into Arena's episode
+    results.
     """
 
+    episode_results: MDP2EpisodeResults | None = None
+    """Turns the episode records of the last built config into Arena's episode results."""
+
     def build_mdp2_env_cfg(self, layout_pool_size: int = 256) -> MDP2RLEnvCfg:
-        """Build the MDP2 environment config of the Arena environment.
+        """Build the MDP2 environment config of the Arena environment, and set :attr:`episode_results`.
 
         The cameras keep the size and renderer that the environment and ``cfg.camera_renderer`` select, as for a
         manager-based config. The lights' intensities, after build-time variations, are divided by
@@ -46,7 +58,8 @@ class ArenaMDP2EnvBuilder(ArenaEnvBuilder):
         environments, see ``VariationBase.assert_supported_in_mdp2()``.
 
         Args:
-            layout_pool_size: Number of relation-solved layouts that reset worlds draw from.
+            layout_pool_size: Number of relation-solved layouts that reset worlds draw from, when they do not replay
+                recorded layouts.
 
         Returns:
             The environment config, for ``MDP2RLEnv``, after the environment's ``env_cfg_callback`` tunes it.
@@ -56,25 +69,32 @@ class ArenaMDP2EnvBuilder(ArenaEnvBuilder):
         from isaaclab_experimental.envs import MDP2RLEnvCfg, ResetStep
 
         from isaaclab_arena.environments.isaaclab_arena_manager_based_env_cfg import ArenaPhysicsCfg
-        from isaaclab_arena.mdp2.placement import make_layout_task_cfg
+        from isaaclab_arena.mdp2.episode_results import MDP2EpisodeResults
+        from isaaclab_arena.mdp2.placement import LAYOUT_EVENT_NAME, LAYOUT_ROW, make_layout_task_cfg, solved_layouts
         from isaaclab_arena.mdp2.variations import variation_seed
 
         assert self.resolved_physics_backend is PhysicsBackend.NEWTON, "MDP2 environments run on Newton"
         arena_env = self.arena_env
         embodiment, task = arena_env.embodiment, arena_env.task
         assert embodiment is not None and task is not None, "An MDP2 environment needs an embodiment and a task"
-        assert (
-            self.cfg.recorded_variation_samples_path is None
-        ), "MDP2 environments do not replay recorded variation samples yet"
 
-        enabled_variations = get_enabled_variations_by_key(self.get_variations_with_overrides())
+        variations = self.get_variations_with_overrides()
+        enabled_variations = get_enabled_variations_by_key(variations)
         # Before anything is built: a variation that MDP2 cannot run or show says so, rather than drawing values that
         # do not take effect.
         for variation in enabled_variations.values():
             variation.assert_supported_in_mdp2()
+        # As for a manager-based config: the recorded samples must match the enabled variations, and build-time
+        # variations and relation placement take them.
+        scheduler = None
+        if self.cfg.recorded_variation_samples_path is not None:
+            scheduler = configure_recorded_variation_replay(self.cfg.recorded_variation_samples_path, variations)
+        # It records the build-time draws. The episode records hold the run-time ones, which the MDP2 events draw.
+        variation_recorder = VariationRecorder()
+        variation_recorder.attach(variations)
         # Build-time variations can change object geometry, so relation placement runs after them.
         self._apply_build_time_variations()
-        placement_sampler = self._prepare_relation_placement(None)
+        placement_sampler = self._prepare_relation_placement(scheduler)
         embodiment.configure_physics_backend(PhysicsBackend.NEWTON)
         # Fit the cameras and select their renderer before embodiment.get_scene_cfg() reads them.
         self._apply_camera_resolution_mode()
@@ -85,14 +105,52 @@ class ArenaMDP2EnvBuilder(ArenaEnvBuilder):
         _scale_lights_to_newton_radiance(scene_cfg)
 
         parts = [part for part in (embodiment.get_mdp2_task_cfg(), task.get_mdp2_task_cfg()) if part is not None]
+        layouts = None
+        # Record columns that hold the row of the replayed source record that each episode took.
+        replay_rows = []
         if placement_sampler is not None:
+            replay = isinstance(placement_sampler, RecordedPlacementSampler)
+            if replay:
+                layouts = placement_sampler.recorded_samples
+            else:
+                layouts = solved_layouts(placement_sampler, layout_pool_size)
+            placement_seed = self.cfg.seed if self.cfg.placement_seed is None else self.cfg.placement_seed
             # After the reset events that set the defaults of the assets.
-            parts.append(make_layout_task_cfg(placement_sampler, layout_pool_size))
+            parts.append(
+                make_layout_task_cfg(
+                    layouts,
+                    placement_sampler.write_assets,
+                    seed=variation_seed(placement_seed, LAYOUT_EVENT_NAME),
+                    replay=replay,
+                )
+            )
+            if replay:
+                replay_rows.append(LAYOUT_ROW)
+            # Poses alone do not say which member of an object set a layout placed, so such layouts are not recorded.
+            if not supports_recorded_placement(arena_env.get_placement_assets()):
+                layouts = None
         # After placement, as for manager-based configs: a variation can move an object that placement placed.
+        source_records = [] if scheduler is None else scheduler.variation_record.episode_records
+        runtime_variations = {}
         for key, variation in enabled_variations.items():
-            if isinstance(variation, RunTimeVariationBase):
-                # Seeded by the environment's seed and the variation's key, as manager-based variations are.
-                parts.append(variation.get_mdp2_task_cfg(seed=variation_seed(self.cfg.seed, key)))
+            if not isinstance(variation, RunTimeVariationBase):
+                continue
+            # A variation that the source did not record draws its values, as for manager-based configs.
+            replay_samples = None
+            if source_records and all(key in record.runtime_samples for record in source_records):
+                replay_samples = [record.runtime_samples[key] for record in source_records]
+            # Seeded by the environment's seed and the variation's key, as manager-based variations are.
+            runtime_variations[key] = variation.get_mdp2_variation(
+                seed=variation_seed(self.cfg.seed, key), replay_samples=replay_samples
+            )
+            parts.append(runtime_variations[key].task)
+            if runtime_variations[key].replay_row is not None:
+                replay_rows.append(runtime_variations[key].replay_row)
+        build_time_samples = {}
+        for key, record in variation_recorder.records.items():
+            sample = record.sample_for_episode(0, 0)
+            if key not in runtime_variations and sample is not None:
+                build_time_samples[key] = sample.tolist() if isinstance(sample, torch.Tensor) else sample
 
         env_cfg = MDP2RLEnvCfg(
             sim=sim_utils.SimulationCfg(dt=1 / 120, render_interval=8, physics=ArenaPhysicsCfg().newton),
@@ -105,6 +163,15 @@ class ArenaMDP2EnvBuilder(ArenaEnvBuilder):
         )
         if arena_env.env_cfg_callback is not None:
             env_cfg = arena_env.env_cfg_callback(env_cfg)
+        self.episode_results = MDP2EpisodeResults(
+            seed=self.cfg.seed,
+            variations=runtime_variations,
+            build_time_samples=build_time_samples,
+            layouts=layouts,
+            language_instruction=self.cfg.language_instruction or task.get_task_description(),
+            task_terms=tuple(task.get_episode_recorder_terms()),
+            replay_rows=tuple(replay_rows),
+        )
         return env_cfg
 
 

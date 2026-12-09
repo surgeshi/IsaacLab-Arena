@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import torch
 from dataclasses import field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from isaaclab.managers import EventTermCfg, SceneEntityCfg
 from isaaclab.utils.configclass import configclass
@@ -34,7 +34,8 @@ from isaaclab_arena.variations.variation_base import RunTimeVariationBase, Varia
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedEnv
-    from isaaclab_experimental import mdp2
+
+    from isaaclab_arena.mdp2.variations import MDP2Variation
 
 
 @configclass
@@ -111,17 +112,22 @@ class ObjectDisappearVariation(RunTimeVariationBase):
             ),
         )
 
-    def get_mdp2_task_cfg(self, seed: int) -> mdp2.TaskCfg:
+    def get_mdp2_variation(self, seed: int, replay_samples: list[Any] | None = None) -> MDP2Variation:
         from isaaclab_arena.mdp2.variations import object_disappear_task
 
         assert isinstance(self.cfg.sampler_cfg, BernoulliSamplerCfg), (
             f"ObjectDisappearVariation on '{self.asset_name}' runs in MDP2 environments with a BernoulliSamplerCfg"
             f" only; got {self.cfg.sampler_cfg}."
         )
+        # As the Bernoulli sampler records them.
+        assert replay_samples is None or all(
+            isinstance(sample, bool) for sample in replay_samples
+        ), "Recorded disappear samples must be booleans"
         return object_disappear_task(
             event=f"{self.asset_name}_{self.name}",
             asset_name=self.asset_name,
             probability=self.cfg.sampler_cfg.probability,
             away_position_xyz=self.cfg.away_position_xyz,
             seed=seed,
+            replay_values=replay_samples,
         )
