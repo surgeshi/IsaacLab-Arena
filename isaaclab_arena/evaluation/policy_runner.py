@@ -30,11 +30,6 @@ from isaaclab_arena.video.video_recording import (
 from isaaclab_arena.visualization.report import build_report, serve_until_ctrl_c
 from isaaclab_arena_environments.cli import get_arena_builder_from_cli, get_isaaclab_arena_environments_cli_parser
 
-_MIGRATION_GUIDE_V0_5_URL = (
-    "https://isaac-sim.github.io/IsaacLab-Arena/main/pages/references/migration_guide_v0_5.html#script-entry-points"
-)
-"""Section of the v0.5 migration guide that maps each policy_runner.py flag to its Experiment Runner replacement."""
-
 
 def is_distributed(args_cli: argparse.Namespace) -> bool:
     return (
@@ -62,9 +57,7 @@ def main():
         "policy_runner.py is deprecated and will be removed in v0.6. Use"
         " isaaclab_arena/evaluation/experiment_runner.py with an Experiment YAML file, or give the Run on the"
         " command line, for example: experiment_runner.py runs.eval.environment.type=<environment>"
-        " runs.eval.policy.type=<policy> runs.eval.rollout_limit.num_episodes=<episodes>. The 'Script entry points'"
-        " section of the v0.5 migration guide lists the replacement for each flag:"
-        f" {_MIGRATION_GUIDE_V0_5_URL}",
+        " runs.eval.policy.type=<policy> runs.eval.rollout_limit.num_episodes=<episodes>.",
         FutureWarning,
     )
 
