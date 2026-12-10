@@ -24,12 +24,6 @@ if TYPE_CHECKING:
 
     from isaaclab_arena.mdp2.episode_results import MDP2EpisodeResults
 
-RTX_INTENSITY_PER_NEWTON_RADIANCE = 1000.0
-"""Ratio of Arena's light intensities, set for Isaac RTX, to the radiance that Newton Warp cameras take.
-
-Isaac Lab's Newton Warp renderer takes a dome or distant light's intensity as linear radiance, which saturates every
-surface to white above about one. Arena's lights have intensities of about a thousand."""
-
 
 class ArenaMDP2EnvBuilder(ArenaEnvBuilder):
     """Build an Isaac Lab MDP2 environment config from an Arena environment.
@@ -52,10 +46,10 @@ class ArenaMDP2EnvBuilder(ArenaEnvBuilder):
     def build_mdp2_env_cfg(self, layout_pool_size: int = 256) -> MDP2RLEnvCfg:
         """Build the MDP2 environment config of the Arena environment, and set :attr:`episode_results`.
 
-        The cameras keep the size and renderer that the environment and ``cfg.camera_renderer`` select, as for a
-        manager-based config. The lights' intensities, after build-time variations, are divided by
-        :data:`RTX_INTENSITY_PER_NEWTON_RADIANCE` for the Newton Warp cameras. Every enabled variation must run in MDP2
-        environments, see ``VariationBase.assert_supported_in_mdp2()``.
+        The cameras keep the size and renderer that the environment and ``cfg.camera_renderer`` select, and the
+        Newton Warp cameras convert the lights' intensities, after build-time variations, to radiance, as for a
+        manager-based config. Every enabled variation must run in MDP2 environments, see
+        ``VariationBase.assert_supported_in_mdp2()``.
 
         Args:
             layout_pool_size: Number of relation-solved layouts that reset worlds draw from, when they do not replay
@@ -72,6 +66,9 @@ class ArenaMDP2EnvBuilder(ArenaEnvBuilder):
         from isaaclab_arena.mdp2.episode_results import MDP2EpisodeResults
         from isaaclab_arena.mdp2.placement import LAYOUT_EVENT_NAME, LAYOUT_ROW, make_layout_task_cfg, solved_layouts
         from isaaclab_arena.mdp2.variations import variation_seed
+        from isaaclab_arena.utils.isaaclab_utils.newton_warp_renderer import (
+            render_newton_warp_cameras_with_arena_lighting,
+        )
 
         assert self.resolved_physics_backend is PhysicsBackend.NEWTON, "MDP2 environments run on Newton"
         arena_env = self.arena_env
@@ -102,7 +99,6 @@ class ArenaMDP2EnvBuilder(ArenaEnvBuilder):
         task.configure_for_embodiment(embodiment)
         scene_cfg = self._build_scene_cfg(embodiment, task)
         _assert_cameras_can_be_captured(scene_cfg, self.cfg.camera_renderer)
-        _scale_lights_to_newton_radiance(scene_cfg)
 
         parts = [part for part in (embodiment.get_mdp2_task_cfg(), task.get_mdp2_task_cfg()) if part is not None]
         layouts = None
@@ -163,6 +159,9 @@ class ArenaMDP2EnvBuilder(ArenaEnvBuilder):
         )
         if arena_env.env_cfg_callback is not None:
             env_cfg = arena_env.env_cfg_callback(env_cfg)
+        # As for a manager-based config: Arena's lights are set for Isaac RTX, so every Newton Warp camera, including
+        # the cameras that the environment callback adds, renders with them converted to radiance.
+        render_newton_warp_cameras_with_arena_lighting(env_cfg.scene)
         self.episode_results = MDP2EpisodeResults(
             seed=self.cfg.seed,
             variations=runtime_variations,
@@ -173,21 +172,6 @@ class ArenaMDP2EnvBuilder(ArenaEnvBuilder):
             replay_rows=tuple(replay_rows),
         )
         return env_cfg
-
-
-def _scale_lights_to_newton_radiance(scene_cfg: Any) -> None:
-    """Divide the intensity of each light of the scene config by :data:`RTX_INTENSITY_PER_NEWTON_RADIANCE`, in place.
-
-    Each light gets new config objects, so that the assets of the environment keep their intensities.
-    """
-    from isaaclab.sim import LightCfg
-
-    for field in fields(scene_cfg):
-        asset_cfg = getattr(scene_cfg, field.name)
-        spawn = getattr(asset_cfg, "spawn", None)
-        if isinstance(spawn, LightCfg):
-            spawn = spawn.replace(intensity=spawn.intensity / RTX_INTENSITY_PER_NEWTON_RADIANCE)
-            setattr(scene_cfg, field.name, asset_cfg.replace(spawn=spawn))
 
 
 def _assert_cameras_can_be_captured(scene_cfg: Any, camera_renderer: CameraRenderer) -> None:

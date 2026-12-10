@@ -93,7 +93,6 @@ def _test_mdp2_gear_insertion_episodes(simulation_app) -> bool:
 
     from isaaclab.utils.math import quat_apply
 
-    from isaaclab_arena.mdp2.env_builder import RTX_INTENSITY_PER_NEWTON_RADIANCE
     from isaaclab_arena_environments.gear_insertion_environment import GEAR_BASE_XY, GEAR_INITIAL_XY
 
     env, arena, offset, _ = _make_mdp2_gear_env(episode_budget=BUDGET)
@@ -112,11 +111,13 @@ def _test_mdp2_gear_insertion_episodes(simulation_app) -> bool:
             image = cameras[f"{name}_rgb"]
             assert image.shape == (NUM_ENVS, 180, 320, 3) and image.dtype == torch.uint8
             assert image.float().std() > 10.0  # Rendered, not blank
+            # Newton Warp takes light intensities as radiance, so Arena's lights, set for Isaac RTX, turn a third to all
+            # of the image white unless the cameras convert them; converted, bright surfaces still reach white.
+            white = (image == 255).all(dim=-1).float().mean().item()
+            assert white < 0.25, f"Camera {name} saturated {white:.0%} of its pixels to white."
 
-        # The build gave the lights Newton radiance and left the environment's lights at their RTX intensities.
-        dome_intensity = arena.scene.assets["light"].spawner_cfg.intensity
-        assert dome_intensity == 1000.0
-        assert env.cfg.scene.light.spawn.intensity == dome_intensity / RTX_INTENSITY_PER_NEWTON_RADIANCE
+        # The cameras converted the lights, which keep their RTX intensities.
+        assert env.cfg.scene.light.spawn.intensity == arena.scene.assets["light"].spawner_cfg.intensity == 1000.0
 
         # The relation-placement event put both parts within their position limits.
         robot, base, gear = env.scene["robot"], env.scene[BASE_NAME], env.scene[GEAR_NAME]
@@ -233,17 +234,16 @@ def _test_mdp2_gear_insertion_variations(simulation_app) -> bool:
 
     from isaaclab.utils.math import quat_apply
 
-    from isaaclab_arena.mdp2.env_builder import RTX_INTENSITY_PER_NEWTON_RADIANCE
-
     budget = 2 * NUM_ENVS
     env, arena, _, _ = _make_mdp2_gear_env(
         episode_budget=budget, hydra_overrides=VARIATION_OVERRIDES + CAMERA_VARIATION_OVERRIDES
     )
     try:
-        # The build-time variation drew the dome light's intensity, which the build gave the cameras as radiance.
+        # The build-time variation drew the dome light's intensity, which the scene's light takes and the cameras
+        # convert to radiance.
         dome_intensity = arena.scene.assets["light"].spawner_cfg.intensity
         assert 500.0 <= dome_intensity <= 1500.0
-        assert env.cfg.scene.light.spawn.intensity == pytest.approx(dome_intensity / RTX_INTENSITY_PER_NEWTON_RADIANCE)
+        assert env.cfg.scene.light.spawn.intensity == pytest.approx(dome_intensity)
 
         env.reset()
         starts = [_episode_starts(env)]
