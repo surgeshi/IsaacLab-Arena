@@ -87,3 +87,37 @@ def _test_camera_rig_rejects_renderer_strings(simulation_app):
 def test_camera_rig_rejects_renderer_strings():
     """Reject a plain string, which would otherwise select Isaac RTX without an error."""
     assert run_function_with_persistent_simulation_app(_test_camera_rig_rejects_renderer_strings)
+
+
+def _test_newton_warp_cameras_render_with_arena_lighting(simulation_app):
+    from isaaclab.scene import InteractiveSceneCfg
+
+    from isaaclab_arena.embodiments.droid.droid import DroidCameraCfg
+    from isaaclab_arena.utils.isaaclab_utils.newton_warp_renderer import (
+        ArenaNewtonWarpRenderer,
+        render_newton_warp_cameras_with_arena_lighting,
+    )
+
+    source_rig = DroidCameraCfg()
+    source_rig.set_renderer(CameraRenderer.NEWTON_WARP)
+    rig = source_rig.get_cfg()
+    rig.wrist_camera.renderer_cfg.depth_clipping_behavior = "max"
+    isaac_rtx_camera = DroidCameraCfg().get_cfg().external_camera
+    scene_cfg = InteractiveSceneCfg(num_envs=1, env_spacing=1.0)
+    # An environment callback adds cameras as attributes, which the scene renders too.
+    scene_cfg.wrist_camera = rig.wrist_camera
+    scene_cfg.isaac_rtx_camera = isaac_rtx_camera
+    render_newton_warp_cameras_with_arena_lighting(scene_cfg)
+
+    assert scene_cfg.wrist_camera.renderer_cfg.class_type is ArenaNewtonWarpRenderer
+    assert scene_cfg.wrist_camera.renderer_cfg.depth_clipping_behavior == "max"
+    # The camera config the scene held before is unchanged.
+    assert rig.wrist_camera.renderer_cfg.class_type is not ArenaNewtonWarpRenderer
+    assert scene_cfg.isaac_rtx_camera is isaac_rtx_camera
+    return True
+
+
+def test_newton_warp_cameras_render_with_arena_lighting():
+    """Render every Newton Warp camera of a scene, including one an environment callback adds, with Arena's lighting,
+    and leave Isaac RTX cameras alone."""
+    assert run_function_with_persistent_simulation_app(_test_newton_warp_cameras_render_with_arena_lighting)
