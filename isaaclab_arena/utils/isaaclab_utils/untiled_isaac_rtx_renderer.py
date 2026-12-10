@@ -31,13 +31,13 @@ class UnTiledIsaacRtxRenderer(IsaacRtxRenderer):
         supported = super().supported_output_types()
         return {kind: supported[kind] for kind in (RenderBufferKind.RGB, RenderBufferKind.RGBA)}
 
-    def prepare_cameras(self, stage, spec: CameraRenderSpec) -> None:
-        """Validate the camera before any renderer-specific stage changes."""
-        assert_camera_cfg_compatible_with_independent_rendering(spec.cfg)
-
     def create_render_data(self, spec: CameraRenderSpec) -> list[IsaacRtxRenderData]:
         """Create one RGB annotator and render product per environment."""
         import omni.replicator.core as rep
+
+        # Isaac Lab removed the prepare_cameras hook (isaac-sim/IsaacLab#8279), so check the camera here, where its
+        # config first reaches the renderer.
+        assert_camera_cfg_compatible_with_independent_rendering(spec.cfg)
 
         children = []
         for path in spec.camera_prim_paths:
